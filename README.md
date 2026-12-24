@@ -1,5 +1,7 @@
 # Go Webhook Dispatch Engine
 
+[![CI](https://github.com/TheOneHP/go-webhook-dispatch-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/TheOneHP/go-webhook-dispatch-engine/actions/workflows/ci.yml)
+
 A zero-dependency **Go 1.25** webhook dispatch engine featuring constant-time **HMAC-SHA256** signature verification, **TTL-based idempotency**, a deterministic **order state machine**, and static `CGO_ENABLED=0` builds.
 
 ## Architecture
@@ -9,7 +11,7 @@ Incoming Webhook (POST /v1/webhooks/dispatch)
   │
   ▼
 1. HMAC-SHA256 Signature Gate (internal/httpapi/signature.go)
-   └─ Constant-time hmac.Equal check before payload processing
+   └─ Constant-time hmac.Equal check before JSON unmarshaling
   │
   ▼
 2. Idempotency & Concurrency Engine (internal/engine/dispatcher.go)
@@ -20,50 +22,31 @@ Incoming Webhook (POST /v1/webhooks/dispatch)
    └─ Deterministic transitions: pending -> assigned -> in_transit -> delivered | cancelled
 ```
 
-## Key Features
-
-- **Zero External Dependencies:** Built 100% on the Go standard library (`net/http`, `crypto/hmac`, `sync`).
-- **Constant-Time Webhook Auth:** Rejects unsigned or tampered payloads with `401 Unauthorized`.
-- **Idempotent Delivery:** Safely handles duplicate webhook retries within the TTL window (`duplicate: true`).
-- **Deterministic State Machine:** Rejects invalid lifecycle transitions (`409 Conflict`) and missing courier assignments.
-- **Static `CGO_ENABLED=0` Binary & Race-Checked CI:** Verified with `go test -race ./...` and `go vet ./...` (see [ADR-0001](docs/adr/0001-pure-domain-and-idempotent-webhooks.md)).
-
-## Quickstart
-
-### Local (Go 1.25+)
+## Run in 1 Command
 
 ```bash
-WEBHOOK_SECRET=my-secret go run ./cmd/server
+WEBHOOK_SECRET=dev-webhook-secret go run ./cmd/server
 ```
 
-### Docker Compose
+Or with Docker:
 
 ```bash
-docker compose up -d --build
+docker compose up --build
 ```
 
-## API Example
+## Trade-offs & Design Decisions
+
+- **Zero external dependencies (`net/http` + `crypto/hmac` + `sync`) vs. web frameworks:** Eliminates supply-chain bloat, enables static `CGO_ENABLED=0` Alpine/scratch binaries, and keeps cold starts sub-millisecond (see [ADR-0001](docs/adr/0001-pure-domain-and-idempotent-webhooks.md)).
+- **In-memory TTL idempotency map vs. Redis:** Thread-safe under `sync.RWMutex` and verified with `-race` for single-node deployments; multi-instance clusters should swap `seenEvents` for Redis `SET NX EX`.
+- **Synchronous state validation vs. async queue:** Returns immediate `401` / `409 Conflict` feedback to webhook callers; high-throughput fan-out can publish accepted domain events to NATS/Kafka after the state transition.
+
+## Test Status
+
+- **CI:** Passing on `main` (`go vet ./...` + `go test -race -v ./...` + `CGO_ENABLED=0 go build ./cmd/server` — all domain, concurrency/idempotency, and `httptest` E2E tests passing).
+- Run locally:
 
 ```bash
-# Compute signature and dispatch an order creation event
-PAYLOAD='{"event_id":"evt-001","order_id":"ord-100","action":"pending"}'
-SIG="sha256=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "dev-webhook-secret" | awk '{print $2}')"
-
-curl -s http://127.0.0.1:8080/v1/webhooks/dispatch \
-  -H "Content-Type: application/json" \
-  -H "X-Webhook-Signature: $SIG" \
-  -d "$PAYLOAD"
-
-# Inspect order state
-curl -s http://127.0.0.1:8080/v1/orders/ord-100
-```
-
-## Running Tests & Static Build
-
-```bash
-go vet ./...
-go test -race -v ./...
-CGO_ENABLED=0 go build -o bin/dispatch-engine ./cmd/server
+go vet ./... && go test -race -v ./...
 ```
 
 ## Author
