@@ -1,0 +1,9 @@
+services:
+  dispatch-engine:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      WEBHOOK_SECRET: "dev-webhook-secret"
+    restart: unless-stopped
